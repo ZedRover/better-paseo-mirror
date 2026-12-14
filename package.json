@@ -1,0 +1,14 @@
+{
+  "name": "better-paseo-mirror-builder",
+  "private": true,
+  "description": "Publishes the npm package for github.com/RoundRedDot/better-paseo",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "release": "node scripts/publish.mjs"
+  }
+}
