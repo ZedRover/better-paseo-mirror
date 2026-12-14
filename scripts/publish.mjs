@@ -16,6 +16,7 @@ try {
     ref: options.ref,
     destination: join(workspace, "package"),
     repository,
+    revision: options.revision,
     checkRegistry: true,
     registryArgs: options.registryArgs,
     npmCwd: here,

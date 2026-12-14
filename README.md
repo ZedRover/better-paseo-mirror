@@ -6,13 +6,13 @@
 
 ## 发布内容
 
-定时任务取上游最新的 `X.Y.Z` tag。手动运行可以指定 tag、分支或提交；指定的版本比 npm 上的 `latest` 旧时，包会发到同名 dist-tag，不会把 `latest` 改回去。该版本已经在 npm 上时，任务直接结束，不再克隆仓库。
+定时任务取上游最新的 `X.Y.Z` tag。手动运行可以指定 tag、分支或提交；指定的版本比 npm 上的 `latest` 旧时，包会发到同名 dist-tag，不会把 `latest` 改回去。该版本已经在 npm 上时，任务直接结束，不再克隆仓库。npm 不允许用同一个版本号重发，所以已发出的版本若要修正打包，手动运行时填写 `revision`，实际版本是 `<tag>-r.<n>`，并成为新的 `latest`。
 
 还没有发布时，工作流克隆该 tag，在不改插件代码的前提下做成可安装的 npm 包：
 
 - 去掉 `package.json` 的 `private`。
 - 用 `files` 收进 Paseo 安装需要的源码、清单和构建脚本。
-- 把 `package-lock.json` 复制为 `npm-shrinkwrap.json`。npm 不会发布 `package-lock.json`，而安装时的 `npm ci` 需要锁文件。
+- 把 `package-lock.json` 复制为 `npm-shrinkwrap.json`。npm 不会发布 `package-lock.json`。安装时先把 shrinkwrap 复制回 `package-lock.json`，因为 npm 12 的 `npm ci` 只读取这个文件名。
 - `repository` 指向本仓库，这样 `npm publish --provenance` 能对上 GitHub Actions 的来源。上游地址留在 `homepage`。
 
 包名保持 `better-paseo`，版本号保持上游的 `package.json`。许可证必须仍是 MIT，否则发布会停下来。

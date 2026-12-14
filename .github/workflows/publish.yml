@@ -8,6 +8,9 @@ on:
       ref:
         description: "upstream tag, branch, or commit (default: newest X.Y.Z tag)"
         required: false
+      revision:
+        description: "Publish <ref>-r.<n> and point latest at it when that exact tag is already on npm."
+        required: false
 
 permissions:
   contents: read
@@ -38,8 +41,12 @@ jobs:
           if [[ -n "$UPSTREAM_REF" ]]; then
             args+=(--ref "$UPSTREAM_REF")
           fi
+          if [[ -n "$REVISION" ]]; then
+            args+=(--revision "$REVISION")
+          fi
           npm run release -- "${args[@]}"
         env:
           UPSTREAM_REF: ${{ inputs.ref }}
+          REVISION: ${{ inputs.revision }}
           MIRROR_REPOSITORY: ${{ github.repository }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

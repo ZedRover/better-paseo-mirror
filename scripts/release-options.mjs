@@ -23,6 +23,11 @@ export function parseReleaseArgs(args) {
       options.ref = takeValue();
       continue;
     }
+    if (key === "revision") {
+      options.revision = takeValue();
+      if (!/^[1-9][0-9]*$/.test(options.revision)) throw new Error("--revision must be a positive integer");
+      continue;
+    }
     if (key === "tag" || key === "access") {
       throw new Error("The publisher chooses the dist-tag and access itself");
     }

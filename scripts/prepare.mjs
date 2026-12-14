@@ -46,13 +46,29 @@ const REQUIRED = [
   "README-zh.md",
 ];
 
+function semverParts(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version);
+  if (!match) throw new Error(`not a semver: ${version}`);
+  return { numbers: match.slice(1, 4).map(Number), prerelease: match[4] ?? null };
+}
+
 export function compareSemver(left, right) {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
+  const a = semverParts(left);
+  const b = semverParts(right);
   for (let index = 0; index < 3; index += 1) {
-    if (a[index] !== b[index]) return a[index] - b[index];
+    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] - b.numbers[index];
   }
-  return 0;
+  if (a.prerelease === b.prerelease) return 0;
+  if (a.prerelease === null) return 1;
+  if (b.prerelease === null) return -1;
+  return a.prerelease < b.prerelease ? -1 : 1;
+}
+
+export function releaseVersion(upstreamVersion, revision) {
+  if (!/^\d+\.\d+\.\d+$/.test(upstreamVersion)) throw new Error("upstream version must be a stable X.Y.Z");
+  if (revision === undefined || revision === null || revision === "") return upstreamVersion;
+  if (!/^[1-9][0-9]*$/.test(String(revision))) throw new Error("--revision must be a positive integer");
+  return `${upstreamVersion}-r.${revision}`;
 }
 
 export function selectLatestTag(lines) {
@@ -84,6 +100,18 @@ export function validateRepository(repository) {
   if (typeof repository !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
     throw new Error("MIRROR_REPOSITORY must be owner/name");
   }
+}
+
+const LOCKFILE_COPY = ["node", "-e", "require('node:fs').copyFileSync('npm-shrinkwrap.json','package-lock.json')"];
+
+export function patchManifest(manifest) {
+  if (manifest.id !== PACKAGE_NAME) throw new Error("paseo-plugin.json id is not better-paseo");
+  if (!Array.isArray(manifest.build) || manifest.build.length === 0) {
+    throw new Error("paseo-plugin.json build is missing");
+  }
+  const [first] = manifest.build;
+  const copied = Array.isArray(first) && first[0] === "node" && String(first[2] || "").includes("npm-shrinkwrap.json");
+  return copied ? manifest : { ...manifest, build: [LOCKFILE_COPY, ...manifest.build] };
 }
 
 export function patchPackage(pkg, { repository, commit, ref }) {
@@ -148,14 +176,17 @@ export function publishedFromView(version, { status, stdout }) {
 export function latestFromView({ status, stdout }) {
   const data = registryPayload(stdout);
   if (status !== 0) return registryFailure(data);
-  if (typeof data !== "string" || !/^\d+\.\d+\.\d+$/.test(data)) {
+  try {
+    if (typeof data !== "string") throw new Error("not a version");
+    semverParts(data);
+  } catch {
     throw new Error("npm registry query returned an unexpected version");
   }
   return data;
 }
 
 export function publishDistTag(version, current) {
-  if (current === null || compareSemver(version, current) > 0) return "latest";
+  if (current === null || compareSemver(version, current) > 0 || version.startsWith(`${current}-r.`)) return "latest";
   if (compareSemver(version, current) < 0) return version;
   return null;
 }
@@ -201,6 +232,13 @@ function fetchUpstream(upstream, ref, destination) {
   return git(destination, ["rev-parse", "HEAD"]);
 }
 
+function retargetLock(lock, version) {
+  const next = structuredClone(lock);
+  if (typeof next.version === "string") next.version = version;
+  if (next.packages?.[""] && typeof next.packages[""].version === "string") next.packages[""].version = version;
+  return next;
+}
+
 function copyPackage(source, destination) {
   rmSync(destination, { recursive: true, force: true });
   cpSync(source, destination, {
@@ -214,6 +252,7 @@ export function prepare({
   destination,
   upstream = UPSTREAM,
   repository,
+  revision,
   checkRegistry = false,
   registryArgs = [],
   npmCwd = process.cwd(),
@@ -221,9 +260,11 @@ export function prepare({
   validateRepository(repository);
   ref ??= latestTag(upstream);
   validateRef(ref);
-  if (checkRegistry && /^\d+\.\d+\.\d+$/.test(ref) && isPublished(ref, registryArgs, npmCwd)) {
-    console.log(`${PACKAGE_NAME}@${ref} is already published`);
-    return { kind: "skipped", version: ref, ref };
+  if (revision !== undefined) releaseVersion("0.0.0", revision);
+  const earlyVersion = /^\d+\.\d+\.\d+$/.test(ref) ? releaseVersion(ref, revision) : null;
+  if (checkRegistry && earlyVersion && isPublished(earlyVersion, registryArgs, npmCwd)) {
+    console.log(`${PACKAGE_NAME}@${earlyVersion} is already published`);
+    return { kind: "skipped", version: earlyVersion, ref };
   }
   const workspace = mkdtempSync(join(tmpdir(), "better-paseo-prepare-"));
   const upstreamDir = join(workspace, "upstream");
@@ -238,16 +279,20 @@ export function prepare({
     for (const file of REQUIRED) {
       if (!existsSync(join(upstreamDir, file))) throw new Error(`upstream is missing ${file}`);
     }
-    const manifest = JSON.parse(readFileSync(join(upstreamDir, "paseo-plugin.json"), "utf8"));
-    if (manifest.id !== PACKAGE_NAME) throw new Error("paseo-plugin.json id is not better-paseo");
-    if (checkRegistry && isPublished(pkg.version, registryArgs, npmCwd)) {
-      console.log(`${PACKAGE_NAME}@${pkg.version} is already published`);
-      return { kind: "skipped", version: pkg.version, ref, commit };
+    const manifest = patchManifest(JSON.parse(readFileSync(join(upstreamDir, "paseo-plugin.json"), "utf8")));
+    const version = releaseVersion(pkg.version, revision);
+    if (checkRegistry && isPublished(version, registryArgs, npmCwd)) {
+      console.log(`${PACKAGE_NAME}@${version} is already published`);
+      return { kind: "skipped", version, ref, commit };
     }
     copyPackage(upstreamDir, destination);
-    writeFileSync(join(destination, "package.json"), `${JSON.stringify(patchPackage(pkg, { repository, commit, ref }), null, 2)}\n`);
-    cpSync(join(destination, "package-lock.json"), join(destination, "npm-shrinkwrap.json"));
-    return { kind: "built", directory: destination, version: pkg.version, ref, commit };
+    const patched = patchPackage(pkg, { repository, commit, ref });
+    patched.version = version;
+    writeFileSync(join(destination, "package.json"), `${JSON.stringify(patched, null, 2)}\n`);
+    writeFileSync(join(destination, "paseo-plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(join(destination, "npm-shrinkwrap.json"), `${JSON.stringify(retargetLock(lock, version), null, 2)}\n`);
+    rmSync(join(destination, "package-lock.json"), { force: true });
+    return { kind: "built", directory: destination, version, ref, commit };
   } finally {
     rmSync(workspace, { recursive: true, force: true });
   }

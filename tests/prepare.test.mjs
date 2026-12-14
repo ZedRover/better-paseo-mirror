@@ -4,7 +4,9 @@ import {
   PACKAGE_FILES,
   assertLockMatches,
   compareSemver,
+  patchManifest,
   patchPackage,
+  releaseVersion,
   latestFromView,
   publishDistTag,
   publishedFromView,
@@ -52,6 +54,21 @@ test("patches the package into a publishable mirror", () => {
   assert.deepEqual(patched.files, PACKAGE_FILES);
   assert.equal(patched.dependencies.remend, "1.4.0");
   assert.equal(patched.betterPaseoMirror.commit, "f".repeat(40));
+});
+
+test("copies the shrinkwrap back to package-lock before npm ci", () => {
+  const manifest = {
+    id: "better-paseo",
+    build: [
+      ["npm", "ci", "--omit=dev", "--ignore-scripts"],
+      ["node", "scripts/build-client.mjs", "--install"],
+    ],
+  };
+  const patched = patchManifest(manifest);
+  assert.deepEqual(patched.build[0], ["node", "-e", "require('node:fs').copyFileSync('npm-shrinkwrap.json','package-lock.json')"]);
+  assert.deepEqual(patched.build[1], manifest.build[0]);
+  assert.deepEqual(patchManifest(patched).build, patched.build);
+  assert.throws(() => patchManifest({ id: "other", build: manifest.build }), /better-paseo/);
 });
 
 test("refuses a package that is not the MIT better-paseo plugin", () => {
@@ -102,6 +119,10 @@ test("reads an npm view 404 as unpublished and a matching version as published",
   assert.equal(publishDistTag("1.10.0", "1.9.0"), "latest");
   assert.equal(publishDistTag("1.9.0", "1.9.0"), null);
   assert.equal(publishDistTag("1.8.0", "1.9.0"), "1.8.0");
+  assert.equal(releaseVersion("1.9.0", "1"), "1.9.0-r.1");
+  assert.ok(compareSemver("1.9.0", "1.9.0-r.1") > 0);
+  assert.ok(compareSemver("1.9.0-r.2", "1.9.0-r.1") > 0);
+  assert.equal(publishDistTag("1.9.0-r.1", "1.9.0"), "latest");
 });
 
 test("release arguments cannot retarget npm publish", () => {
@@ -110,6 +131,10 @@ test("release arguments cannot retarget npm publish", () => {
   assert.deepEqual(options.npmArgs, ["--provenance", "--dry-run"]);
   assert.throws(() => parseReleaseArgs(["./somewhere.tgz"]), /named options/);
   assert.throws(() => parseReleaseArgs(["--workspace", "other"]), /redirect/);
+  const revision = parseReleaseArgs(["--revision", "1", "--provenance"]);
+  assert.equal(revision.revision, "1");
+  assert.deepEqual(revision.npmArgs, ["--provenance"]);
+  assert.throws(() => parseReleaseArgs(["--revision", "0"]), /revision/);
   assert.throws(() => parseReleaseArgs(["--tag", "next"]), /dist-tag/);
   assert.throws(() => parseReleaseArgs(["--access=restricted"]), /dist-tag/);
   assert.throws(() => validateRef("-rf"), /ref/);
