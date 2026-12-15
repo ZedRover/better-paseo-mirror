@@ -9,7 +9,7 @@ on:
         description: "upstream tag, branch, or commit (default: newest X.Y.Z tag)"
         required: false
       revision:
-        description: "Publish <ref>-r.<n> and point latest at it when that exact tag is already on npm."
+        description: "Publish the next stable patch, <ref> plus this many patch numbers. Intranet mirrors skip prereleases."
         required: false
 
 permissions:

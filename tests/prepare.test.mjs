@@ -3,8 +3,11 @@ import test from "node:test";
 import {
   PACKAGE_FILES,
   assertLockMatches,
+  commitFromView,
   compareSemver,
   patchManifest,
+  resolveReleaseVersion,
+  selectTagCommit,
   patchPackage,
   releaseVersion,
   latestFromView,
@@ -119,10 +122,16 @@ test("reads an npm view 404 as unpublished and a matching version as published",
   assert.equal(publishDistTag("1.10.0", "1.9.0"), "latest");
   assert.equal(publishDistTag("1.9.0", "1.9.0"), null);
   assert.equal(publishDistTag("1.8.0", "1.9.0"), "1.8.0");
-  assert.equal(releaseVersion("1.9.0", "1"), "1.9.0-r.1");
-  assert.ok(compareSemver("1.9.0", "1.9.0-r.1") > 0);
-  assert.ok(compareSemver("1.9.0-r.2", "1.9.0-r.1") > 0);
-  assert.equal(publishDistTag("1.9.0-r.1", "1.9.0"), "latest");
+  assert.equal(releaseVersion("1.9.0", "1"), "1.9.1");
+  assert.equal(releaseVersion("1.8.3", "2"), "1.8.5");
+  assert.equal(publishDistTag("1.9.1", "1.9.0"), "latest");
+  const commit = "e67ea3fd403801cae20b6fe844edae0707ef8762";
+  assert.equal(commitFromView({ status: 0, stdout: JSON.stringify(commit) }), commit);
+  assert.equal(commitFromView({ status: 1, stdout: JSON.stringify({ error: { code: "E404" } }) }), null);
+  assert.equal(selectTagCommit([`${commit}\trefs/tags/1.9.0^{}`, `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/1.9.0`], "1.9.0"), commit);
+  assert.deepEqual(resolveReleaseVersion("1.9.1", commit, () => false), { version: "1.9.1", skipped: false });
+  assert.deepEqual(resolveReleaseVersion("1.9.1", commit, (version) => version === "1.9.1" ? "a".repeat(40) : false), { version: "1.9.2", skipped: false });
+  assert.deepEqual(resolveReleaseVersion("1.9.1", commit, () => commit), { version: "1.9.1", skipped: true });
 });
 
 test("release arguments cannot retarget npm publish", () => {

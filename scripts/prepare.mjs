@@ -64,11 +64,55 @@ export function compareSemver(left, right) {
   return a.prerelease < b.prerelease ? -1 : 1;
 }
 
+export function nextPatch(version) {
+  const { numbers, prerelease } = semverParts(version);
+  if (prerelease !== null) throw new Error("cannot bump a prerelease");
+  return `${numbers[0]}.${numbers[1]}.${numbers[2] + 1}`;
+}
+
 export function releaseVersion(upstreamVersion, revision) {
   if (!/^\d+\.\d+\.\d+$/.test(upstreamVersion)) throw new Error("upstream version must be a stable X.Y.Z");
   if (revision === undefined || revision === null || revision === "") return upstreamVersion;
   if (!/^[1-9][0-9]*$/.test(String(revision))) throw new Error("--revision must be a positive integer");
-  return `${upstreamVersion}-r.${revision}`;
+  let version = upstreamVersion;
+  for (let step = 0; step < Number(revision); step += 1) version = nextPatch(version);
+  return version;
+}
+
+export function selectTagCommit(lines, ref) {
+  let tag = null;
+  let peeled = null;
+  for (const line of lines) {
+    const [sha, name] = line.trim().split(/\s+/);
+    if (name === `refs/tags/${ref}^{}`) peeled = sha;
+    else if (name === `refs/tags/${ref}`) tag = sha;
+  }
+  const commit = peeled || tag;
+  if (!/^[0-9a-f]{40}$/.test(commit || "")) throw new Error(`could not resolve commit for ${ref}`);
+  return commit;
+}
+
+export function commitFromView({ status, stdout }) {
+  if (!stdout || !stdout.trim()) return status === 0 ? null : registryFailure({});
+  const data = registryPayload(stdout);
+  if (status !== 0) {
+    registryFailure(data);
+    return null;
+  }
+  if (typeof data === "string" && /^[0-9a-f]{40}$/.test(data)) return data;
+  if (data && typeof data === "object" && /^[0-9a-f]{40}$/.test(data.commit || "")) return data.commit;
+  return null;
+}
+
+export function resolveReleaseVersion(start, commit, lookup) {
+  let version = start;
+  for (let step = 0; step < 20; step += 1) {
+    const published = lookup(version);
+    if (published === false) return { version, skipped: false };
+    if (published === commit || published === null) return { version, skipped: true };
+    version = nextPatch(version);
+  }
+  throw new Error("could not find a free version");
 }
 
 export function selectLatestTag(lines) {
@@ -218,6 +262,21 @@ export function isPublished(version, registryArgs, cwd) {
   return publishedFromView(version, viewVersion(`${PACKAGE_NAME}@${version}`, registryArgs, cwd));
 }
 
+function viewCommit(version, registryArgs, cwd) {
+  const result = spawnSync("npm", ["view", `${PACKAGE_NAME}@${version}`, "betterPaseoMirror.commit", ...registryArgs, "--json", "--workspaces=false"], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (result.error || result.signal) throw new Error("npm registry query could not complete");
+  return commitFromView({ status: result.status ?? 1, stdout: result.stdout });
+}
+
+function tagCommit(upstream, ref) {
+  const result = spawnSync("git", ["ls-remote", "--tags", upstream, `refs/tags/${ref}`], { encoding: "utf8" });
+  if (result.error || result.status !== 0) throw new Error("could not resolve upstream tag");
+  return selectTagCommit(result.stdout.split("\n").filter(Boolean), ref);
+}
+
 export function registryLatest(registryArgs, cwd) {
   return latestFromView(viewVersion(PACKAGE_NAME, registryArgs, cwd));
 }
@@ -262,9 +321,12 @@ export function prepare({
   validateRef(ref);
   if (revision !== undefined) releaseVersion("0.0.0", revision);
   const earlyVersion = /^\d+\.\d+\.\d+$/.test(ref) ? releaseVersion(ref, revision) : null;
-  if (checkRegistry && earlyVersion && isPublished(earlyVersion, registryArgs, npmCwd)) {
-    console.log(`${PACKAGE_NAME}@${earlyVersion} is already published`);
-    return { kind: "skipped", version: earlyVersion, ref };
+  if (checkRegistry && earlyVersion && isPublished(earlyVersion, registryArgs, npmCwd) && /^\d+\.\d+\.\d+$/.test(ref)) {
+    const publishedCommit = viewCommit(earlyVersion, registryArgs, npmCwd);
+    if (publishedCommit === null || publishedCommit === tagCommit(upstream, ref)) {
+      console.log(`${PACKAGE_NAME}@${earlyVersion} is already published`);
+      return { kind: "skipped", version: earlyVersion, ref };
+    }
   }
   const workspace = mkdtempSync(join(tmpdir(), "better-paseo-prepare-"));
   const upstreamDir = join(workspace, "upstream");
@@ -280,11 +342,15 @@ export function prepare({
       if (!existsSync(join(upstreamDir, file))) throw new Error(`upstream is missing ${file}`);
     }
     const manifest = patchManifest(JSON.parse(readFileSync(join(upstreamDir, "paseo-plugin.json"), "utf8")));
-    const version = releaseVersion(pkg.version, revision);
-    if (checkRegistry && isPublished(version, registryArgs, npmCwd)) {
-      console.log(`${PACKAGE_NAME}@${version} is already published`);
-      return { kind: "skipped", version, ref, commit };
+    const decision = resolveReleaseVersion(releaseVersion(pkg.version, revision), commit, (candidate) => {
+      if (!checkRegistry || !isPublished(candidate, registryArgs, npmCwd)) return false;
+      return viewCommit(candidate, registryArgs, npmCwd);
+    });
+    if (decision.skipped) {
+      console.log(`${PACKAGE_NAME}@${decision.version} is already published`);
+      return { kind: "skipped", version: decision.version, ref, commit };
     }
+    const { version } = decision;
     copyPackage(upstreamDir, destination);
     const patched = patchPackage(pkg, { repository, commit, ref });
     patched.version = version;
